@@ -274,6 +274,52 @@ public class StopGameServiceImpl extends StopGameServiceGrpc.StopGameServiceImpl
         responseObserver.onCompleted();
     }
 
+    @Override
+    public void desmarcarPronto(
+            IdentificadorJogador request,
+            StreamObserver<Confirmacao> responseObserver
+    ) {
+        Room sala = buscarSalaDoJogador(request.getId());
+        boolean desmarcado = sala != null && sala.desmarcarJogadorPronto(request.getId());
+
+        Confirmacao resposta = Confirmacao.newBuilder()
+                .setSucesso(desmarcado)
+                .setMensagem(desmarcado
+                        ? "Status de pronto desmarcado."
+                        : "Não foi possível desmarcar: a partida já iniciou ou jogador não encontrado.")
+                .build();
+
+        responseObserver.onNext(resposta);
+        responseObserver.onCompleted();
+    }
+
+    @Override
+    public void sairSala(
+            IdentificadorJogador request,
+            StreamObserver<Confirmacao> responseObserver
+    ) {
+        String idJogador = request.getId();
+        Room sala = salasPorJogador.remove(idJogador);
+        StreamObserver<EventoJogo> stream = canaisStreaming.remove(idJogador);
+
+        if (stream != null) {
+            try {
+                stream.onCompleted();
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (sala != null) {
+            sala.desconectarJogador(idJogador);
+        }
+
+        responseObserver.onNext(Confirmacao.newBuilder()
+                .setSucesso(sala != null)
+                .setMensagem(sala != null ? "Você saiu da sala." : "Jogador não estava em nenhuma sala.")
+                .build());
+        responseObserver.onCompleted();
+    }
+
     /**
      * Disputa atômica do STOP.
      */
@@ -483,6 +529,14 @@ public class StopGameServiceImpl extends StopGameServiceGrpc.StopGameServiceImpl
                         .putAllPontuacaoGeral(placarFinal)
                         .addAllPlacarJogadores(criarPlacarJogadores(sala, placarFinal))
                         .setMensagem("Fim de jogo! Confira o placar final.")
+                        .build());
+            }
+
+            @Override
+            public void onAtualizacaoLobby(String mensagem) {
+                transmitir(sala, EventoJogo.newBuilder()
+                        .setTipo(TipoEvento.ATUALIZACAO_LOBBY)
+                        .setMensagem(mensagem)
                         .build());
             }
         });

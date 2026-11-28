@@ -24,6 +24,18 @@ import java.util.prefs.Preferences;
  */
 public class StopGameUI extends JFrame {
 
+    private boolean conectadoNaSala = false;
+    private boolean jogadorPronto = false;
+
+    private final List<RespostaConsolidada> adversariosValidacao = new ArrayList<>();
+    private int indiceCategoriaValidacao = 0;
+    private JLabel lblProgressoCategoria;
+    private StopTheme.ModernButton btnCategoriaAnterior;
+    private StopTheme.ModernButton btnProximaCategoria;
+
+    private JLabel lblInfoPlacar;
+    private StopTheme.ModernButton btnSairParaLobby;
+
     private final Map<String, String> tokensSalasCriadas = new HashMap<>();
     private static final Preferences PREFERENCIAS =
             Preferences.userNodeForPackage(StopGameUI.class);
@@ -303,18 +315,23 @@ public class StopGameUI extends JFrame {
         painel.setBackground(StopTheme.FUNDO);
         painel.setBorder(new EmptyBorder(20, 28, 20, 28));
 
-        JPanel cabecalho = new JPanel(new GridLayout(2, 1, 0, 4));
+        JPanel cabecalho = new JPanel(new GridLayout(3, 1, 0, 4));
         cabecalho.setBackground(StopTheme.FUNDO);
 
         JLabel lblTitulo = new JLabel("VALIDAÇÃO COLETIVA DE PALAVRAS", SwingConstants.CENTER);
         lblTitulo.setFont(new Font("Segoe UI", Font.BOLD, 22));
         lblTitulo.setForeground(StopTheme.DOURADO);
 
+        lblProgressoCategoria = new JLabel("CATEGORIA 1 DE 1", SwingConstants.CENTER);
+        lblProgressoCategoria.setFont(new Font("Segoe UI", Font.BOLD, 16));
+        lblProgressoCategoria.setForeground(StopTheme.TURQUESA);
+
         JLabel lblDica = new JLabel("Verde = Válida  •  Clique na palavra para marcar como INVÁLIDA (vermelho)", SwingConstants.CENTER);
         lblDica.setFont(new Font("Segoe UI", Font.PLAIN, 13));
         lblDica.setForeground(StopTheme.TEXTO_SUAVE);
 
         cabecalho.add(lblTitulo);
+        cabecalho.add(lblProgressoCategoria);
         cabecalho.add(lblDica);
 
         painelItensValidacao = new JPanel(new GridLayout(0, 2, 16, 16));
@@ -333,13 +350,35 @@ public class StopGameUI extends JFrame {
         lblTemporizadorVotacao.setFont(new Font("Segoe UI", Font.BOLD, 16));
         lblTemporizadorVotacao.setForeground(StopTheme.TURQUESA);
 
-        btnEnviarVotos = StopTheme.criarBotaoDestaque("Confirmar Votos");
-        btnEnviarVotos.addActionListener(e -> acaoEnviarVotos());
+        btnCategoriaAnterior = StopTheme.criarBotaoSecundario("← Categoria Anterior");
+        btnProximaCategoria = StopTheme.criarBotaoPrincipal("Próxima Categoria →");
+        btnEnviarVotos = btnProximaCategoria;
+
+        btnCategoriaAnterior.addActionListener(e -> {
+            if (indiceCategoriaValidacao > 0) {
+                indiceCategoriaValidacao--;
+                renderizarCategoriaValidacaoAtual();
+            }
+        });
+
+        btnProximaCategoria.addActionListener(e -> {
+            if (indiceCategoriaValidacao < categoriasAtuais.size() - 1) {
+                indiceCategoriaValidacao++;
+                renderizarCategoriaValidacaoAtual();
+            } else {
+                acaoEnviarVotos();
+            }
+        });
+
+        JPanel barraNavegacao = new JPanel(new GridLayout(1, 2, 12, 0));
+        barraNavegacao.setOpaque(false);
+        barraNavegacao.add(btnCategoriaAnterior);
+        barraNavegacao.add(btnProximaCategoria);
 
         JPanel rodapeValidacao = new JPanel(new BorderLayout(10, 10));
         rodapeValidacao.setBackground(StopTheme.FUNDO);
         rodapeValidacao.add(lblTemporizadorVotacao, BorderLayout.NORTH);
-        rodapeValidacao.add(btnEnviarVotos, BorderLayout.SOUTH);
+        rodapeValidacao.add(barraNavegacao, BorderLayout.SOUTH);
 
         painel.add(cabecalho, BorderLayout.NORTH);
         painel.add(scroll, BorderLayout.CENTER);
@@ -368,8 +407,21 @@ public class StopGameUI extends JFrame {
         scroll.setBorder(null);
         scroll.getViewport().setBackground(StopTheme.FUNDO);
 
+        lblInfoPlacar = new JLabel(" ", SwingConstants.CENTER);
+        lblInfoPlacar.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+        lblInfoPlacar.setForeground(StopTheme.TEXTO_SUAVE);
+
+        btnSairParaLobby = StopTheme.criarBotaoPrincipal("Sair da Sala e Voltar ao Lobby");
+        btnSairParaLobby.addActionListener(e -> acaoSairDaSala());
+
+        JPanel rodape = new JPanel(new BorderLayout(0, 10));
+        rodape.setOpaque(false);
+        rodape.add(lblInfoPlacar, BorderLayout.NORTH);
+        rodape.add(btnSairParaLobby, BorderLayout.SOUTH);
+
         painel.add(lblTituloPlacar, BorderLayout.NORTH);
         painel.add(scroll, BorderLayout.CENTER);
+        painel.add(rodape, BorderLayout.SOUTH);
 
         return painel;
     }
@@ -1065,12 +1117,16 @@ public class StopGameUI extends JFrame {
     // AÇÕES DO CLIENTE (Despachadas fora da EDT para não travar a tela)
     // ========================================================================
     private void acaoConectar() {
+        if (conectadoNaSala) {
+            acaoSairDaSala();
+            return;
+        }
+
         String host = txtHost.getText().trim();
         int porta = Integer.parseInt(txtPorta.getText().trim());
         String nome = txtNome.getText().trim();
 
         SalaDisponivel salaSelecionada = (SalaDisponivel) comboSalas.getSelectedItem();
-
         if (salaSelecionada == null) {
             JOptionPane.showMessageDialog(
                     this,
@@ -1082,31 +1138,65 @@ public class StopGameUI extends JFrame {
         }
 
         salvarServidorPreferido(host, porta);
+        btnConectar.setEnabled(false);
 
         new Thread(() -> {
-            rede = new GameGrpcClient(host, porta);
-            boolean conectado = rede.conectar(nome, salaSelecionada.getIdSala());
+            GameGrpcClient cliente = new GameGrpcClient(host, porta);
+            boolean conectado = cliente.conectar(nome, salaSelecionada.getIdSala());
 
             SwingUtilities.invokeLater(() -> {
+                btnConectar.setEnabled(true);
                 if (conectado) {
-                    btnConectar.setEnabled(false);
+                    rede = cliente;
+                    conectadoNaSala = true;
+                    jogadorPronto = false;
+
                     txtNome.setEditable(false);
+                    comboSalas.setEnabled(false);
+                    btnAtualizarSalas.setEnabled(false);
+                    btnCriarSala.setEnabled(false);
+                    btnEditarSala.setEnabled(false);
+
+                    btnConectar.setText("Sair da Sala");
                     btnPronto.setEnabled(true);
-                    lblStatusLobby.setText("Conectado! Clique em 'Marcar Estou Pronto!'.");
+                    btnPronto.setText("Marcar Estou Pronto!");
+                    lblStatusLobby.setText("Conectado em '" + salaSelecionada.getNomeSala() + "'. Marque pronto quando estiver preparado.");
                     rede.iniciarEscutaEventos(this::processarEventoServidor);
                 } else {
-                    JOptionPane.showMessageDialog(this, "Não foi possível conectar ao servidor.", "Erro de Rede", JOptionPane.ERROR_MESSAGE);
+                    cliente.desconectar();
+                    JOptionPane.showMessageDialog(this, "Não foi possível conectar à sala.", "Erro de Rede", JOptionPane.ERROR_MESSAGE);
                 }
             });
         }).start();
     }
 
     private void acaoMarcarPronto() {
+        if (rede == null || !conectadoNaSala) {
+            return;
+        }
+
+        btnPronto.setEnabled(false);
+        boolean marcar = !jogadorPronto;
+
         new Thread(() -> {
-            rede.marcarPronto();
+            boolean sucesso = marcar ? rede.marcarPronto() : rede.desmarcarPronto();
+
             SwingUtilities.invokeLater(() -> {
-                btnPronto.setEnabled(false);
-                lblStatusLobby.setText("Aguardando os outros jogadores ficarem prontos...");
+                if (!conectadoNaSala) {
+                    return;
+                }
+                btnPronto.setEnabled(true);
+
+                if (sucesso) {
+                    jogadorPronto = marcar;
+                    if (jogadorPronto) {
+                        btnPronto.setText("Desmarcar Pronto");
+                        lblStatusLobby.setText("Você está pronto! Clique em 'Desmarcar Pronto' se quiser cancelar.");
+                    } else {
+                        btnPronto.setText("Marcar Estou Pronto!");
+                        lblStatusLobby.setText("Pronto desmarcado. Você pode aguardar ou trocar de sala.");
+                    }
+                }
             });
         }).start();
     }
@@ -1174,7 +1264,15 @@ public class StopGameUI extends JFrame {
     // ========================================================================
     private void processarEventoServidor(EventoJogo evento) {
         SwingUtilities.invokeLater(() -> {
+            if (!conectadoNaSala || rede == null) {
+                return;
+            }
             switch (evento.getTipo()) {
+                case JOGADOR_ENTROU:
+                case ATUALIZACAO_LOBBY:
+                    lblStatusLobby.setText(evento.getMensagem());
+                    break;
+
                 case INICIO_RODADA:
                     montarTelaDeJogo(evento.getLetraSorteada(), evento.getCategoriasList());
                     iniciarTemporizador(
@@ -1225,6 +1323,34 @@ public class StopGameUI extends JFrame {
                     break;
             }
         });
+    }
+
+    private void acaoSairDaSala() {
+        pararTemporizador();
+        conectadoNaSala = false;
+        jogadorPronto = false;
+
+        GameGrpcClient clienteAtual = rede;
+        rede = null;
+
+        if (clienteAtual != null) {
+            new Thread(clienteAtual::sairSala).start();
+        }
+
+        txtNome.setEditable(true);
+        comboSalas.setEnabled(true);
+        btnAtualizarSalas.setEnabled(true);
+        btnCriarSala.setEnabled(true);
+
+        btnConectar.setEnabled(true);
+        btnConectar.setText("Conectar ao Servidor");
+
+        btnPronto.setEnabled(false);
+        btnPronto.setText("Marcar Estou Pronto!");
+        lblStatusLobby.setText("Você saiu da sala. Escolha outra sala ou crie uma nova.");
+
+        cardLayout.show(painelPrincipal, "LOBBY");
+        acaoAtualizarSalas();
     }
 
     private void montarTelaDeJogo(String letra, List<String> categorias) {
@@ -1282,68 +1408,100 @@ public class StopGameUI extends JFrame {
     }
 
     private void montarTelaValidacao(List<RespostaConsolidada> respostas) {
-        painelItensValidacao.removeAll();
         itensParaVotar.clear();
-        btnEnviarVotos.setEnabled(true);
-        btnEnviarVotos.setText("Confirmar Votos");
+        adversariosValidacao.clear();
+        indiceCategoriaValidacao = 0;
 
-        List<RespostaConsolidada> adversarios = new ArrayList<>();
         for (RespostaConsolidada r : respostas) {
             if (!r.getIdJogador().equals(rede.getIdJogador())) {
-                adversarios.add(r);
+                adversariosValidacao.add(r);
             }
         }
 
-        int colunas = Math.max(1, Math.min(2, adversarios.size()));
+        // Pré-cria todos os itens de voto para preservar escolhas ao navegar entre categorias
+        for (String categoria : categoriasAtuais) {
+            for (RespostaConsolidada r : adversariosValidacao) {
+                String palavra = r.getRespostasMap().get(categoria);
+                boolean temPalavra = palavra != null && !palavra.isBlank();
+                itensParaVotar.add(new ItemValidacaoUI(r.getIdJogador(), categoria, temPalavra));
+            }
+        }
+
+        renderizarCategoriaValidacaoAtual();
+    }
+
+    private void renderizarCategoriaValidacaoAtual() {
+        painelItensValidacao.removeAll();
+
+        if (categoriasAtuais.isEmpty()) {
+            return;
+        }
+
+        String categoriaAtual = categoriasAtuais.get(indiceCategoriaValidacao);
+        int totalCategorias = categoriasAtuais.size();
+        boolean ehUltima = (indiceCategoriaValidacao == totalCategorias - 1);
+
+        lblProgressoCategoria.setText(
+                "CATEGORIA " + (indiceCategoriaValidacao + 1) + " DE " + totalCategorias + "  •  " + categoriaAtual
+        );
+
+        btnCategoriaAnterior.setEnabled(indiceCategoriaValidacao > 0);
+        btnProximaCategoria.setEnabled(true);
+
+        if (ehUltima) {
+            btnProximaCategoria.setText("Confirmar Todos os Votos");
+            btnProximaCategoria.setColors(StopTheme.DOURADO, StopTheme.DOURADO_HOVER, StopTheme.FUNDO);
+        } else {
+            btnProximaCategoria.setText("Próxima Categoria →");
+            btnProximaCategoria.setColors(StopTheme.VERMELHO_STOP, StopTheme.VERMELHO_HOVER, Color.WHITE);
+        }
+
+        int colunas = Math.max(1, Math.min(2, adversariosValidacao.size()));
         painelItensValidacao.setLayout(new GridLayout(0, colunas, 16, 16));
 
-        for (RespostaConsolidada r : adversarios) {
+        for (RespostaConsolidada r : adversariosValidacao) {
             StopTheme.RoundedPanel cardJogador = new StopTheme.RoundedPanel(14, StopTheme.CARD, StopTheme.BORDA);
             cardJogador.setLayout(new BorderLayout(0, 10));
             cardJogador.setBorder(new EmptyBorder(16, 18, 16, 18));
 
-            JLabel lblJogador = new JLabel(r.getNomeJogador().toUpperCase());
-            lblJogador.setFont(new Font("Segoe UI", Font.BOLD, 15));
+            JLabel lblJogador = new JLabel(r.getNomeJogador().toUpperCase(), SwingConstants.CENTER);
+            lblJogador.setFont(new Font("Segoe UI", Font.BOLD, 14));
             lblJogador.setForeground(StopTheme.TURQUESA);
             cardJogador.add(lblJogador, BorderLayout.NORTH);
 
-            JPanel gridPalavras = new JPanel(new GridLayout(0, 2, 10, 10));
-            gridPalavras.setOpaque(false);
+            String palavra = r.getRespostasMap().get(categoriaAtual);
+            boolean temPalavra = palavra != null && !palavra.isBlank();
+            String textoPalavra = temPalavra ? palavra.trim().toUpperCase() : "EM BRANCO";
 
-            r.getRespostasMap().forEach((categoria, palavra) -> {
-                boolean temPalavra = palavra != null && !palavra.isBlank();
-                String textoPalavra = temPalavra ? palavra.trim().toUpperCase() : "EM BRANCO";
+            ItemValidacaoUI item = itensParaVotar.stream()
+                    .filter(i -> i.idJogadorAlvo.equals(r.getIdJogador()) && i.categoria.equals(categoriaAtual))
+                    .findFirst()
+                    .orElse(new ItemValidacaoUI(r.getIdJogador(), categoriaAtual, temPalavra));
 
-                ItemValidacaoUI item = new ItemValidacaoUI(r.getIdJogador(), categoria, temPalavra);
-                itensParaVotar.add(item);
+            StopTheme.ModernButton btnPalavra = new StopTheme.ModernButton(
+                    textoPalavra,
+                    item.aprovado ? StopTheme.VERDE_SUCESSO : StopTheme.VERMELHO_STOP,
+                    item.aprovado ? new Color(39, 174, 96) : new Color(192, 57, 43),
+                    Color.WHITE,
+                    null
+            );
+            btnPalavra.setFont(new Font("Segoe UI", Font.BOLD, 18));
+            btnPalavra.setPreferredSize(new Dimension(180, 64));
 
-                StopTheme.ModernButton btnPalavra = new StopTheme.ModernButton(
-                        "<html><center><span style='font-size:10px;opacity:0.9;'>" + categoria + "</span><br/>"
-                                + "<span style='font-size:14px;'>" + textoPalavra + "</span></center></html>",
-                        temPalavra ? StopTheme.VERDE_SUCESSO : StopTheme.VERMELHO_STOP,
-                        temPalavra ? new Color(39, 174, 96) : new Color(192, 57, 43),
-                        Color.WHITE,
-                        null
-                );
-                btnPalavra.setPreferredSize(new Dimension(140, 56));
+            if (!temPalavra) {
+                btnPalavra.setEnabled(false);
+            } else {
+                btnPalavra.addActionListener(e -> {
+                    item.aprovado = !item.aprovado;
+                    if (item.aprovado) {
+                        btnPalavra.setColors(StopTheme.VERDE_SUCESSO, new Color(39, 174, 96), Color.WHITE);
+                    } else {
+                        btnPalavra.setColors(StopTheme.VERMELHO_STOP, new Color(192, 57, 43), Color.WHITE);
+                    }
+                });
+            }
 
-                if (!temPalavra) {
-                    btnPalavra.setEnabled(false);
-                } else {
-                    btnPalavra.addActionListener(e -> {
-                        item.aprovado = !item.aprovado;
-                        if (item.aprovado) {
-                            btnPalavra.setColors(StopTheme.VERDE_SUCESSO, new Color(39, 174, 96), Color.WHITE);
-                        } else {
-                            btnPalavra.setColors(StopTheme.VERMELHO_STOP, new Color(192, 57, 43), Color.WHITE);
-                        }
-                    });
-                }
-
-                gridPalavras.add(btnPalavra);
-            });
-
-            cardJogador.add(gridPalavras, BorderLayout.CENTER);
+            cardJogador.add(btnPalavra, BorderLayout.CENTER);
             painelItensValidacao.add(cardJogador);
         }
 
@@ -1385,6 +1543,12 @@ public class StopGameUI extends JFrame {
             painelPlacar.add(Box.createRigidArea(new Dimension(0, 10)));
             posicao++;
         }
+
+        // Atualiza o rodapé de acordo com o momento da partida
+        lblInfoPlacar.setText(fimDeJogo
+                ? "Partida encerrada! Clique abaixo para retornar ao lobby."
+                : "Próxima rodada começa em 7 segundos... ou clique abaixo para sair da sala.");
+        btnSairParaLobby.setEnabled(true);
 
         painelPlacar.revalidate();
         painelPlacar.repaint();

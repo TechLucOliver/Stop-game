@@ -16,6 +16,10 @@ service StopGameService {
   // Jogador sinaliza que está pronto para iniciar a partida
   rpc MarcarPronto (IdentificadorJogador) returns (Confirmacao);
 
+  rpc DesmarcarPronto (IdentificadorJogador) returns (Confirmacao);
+
+  rpc SairSala (IdentificadorJogador) returns (Confirmacao);
+
   // Chamada remota para acionar o STOP
   rpc DeclararStop (IdentificadorJogador) returns (RespostaStop);
 
@@ -90,6 +94,7 @@ enum TipoEvento {
   FIM_RODADA = 4;
   FIM_JOGO = 5;
   TEMPO_RODADA_ESGOTADO = 6;
+  ATUALIZACAO_LOBBY = 7;
 }
 
 message EventoJogo {

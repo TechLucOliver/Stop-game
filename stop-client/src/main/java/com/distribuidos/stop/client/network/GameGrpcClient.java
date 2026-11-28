@@ -130,6 +130,13 @@ public class GameGrpcClient {
         return resposta.getSucesso();
     }
 
+    public boolean desmarcarPronto() {
+        Confirmacao resposta = blockingStub.desmarcarPronto(
+                IdentificadorJogador.newBuilder().setId(this.idJogador).build()
+        );
+        return resposta.getSucesso();
+    }
+
     /**
      * Disputa atômica do STOP.
      *
@@ -221,6 +228,17 @@ public class GameGrpcClient {
                 .build();
 
         return blockingStub.editarSala(request);
+    }
+
+    public boolean sairSala() {
+        try {
+            Confirmacao resposta = blockingStub.sairSala(
+                    IdentificadorJogador.newBuilder().setId(this.idJogador).build()
+            );
+            return resposta.getSucesso();
+        } finally {
+            desconectar();
+        }
     }
 
     public String getIdJogador() {

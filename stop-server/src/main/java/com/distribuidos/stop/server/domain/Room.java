@@ -31,7 +31,10 @@ public class Room {
         void onInicioValidacao(Round rodada, int duracaoSegundos);
         void onFimRodada(Round rodada, Map<String, Integer> pontuacaoRodada, Map<String, Integer> placarGeral);
         void onFimJogo(Map<String, Integer> placarFinal);
+        default void onAtualizacaoLobby(String mensagem) {}
     }
+
+    private ScheduledFuture<?> tarefaProximaRodada;
 
     private static final int MINIMO_JOGADORES = 2;
 
@@ -123,10 +126,27 @@ public class Room {
      */
     public synchronized void desconectarJogador(String idJogador){
         Player p = jogadores.get(idJogador);
-        if (p != null){
-            p.setConectado(false);
-            if (estadoAtual.get() == GameState.LOBBY){
-                jogadores.remove(idJogador);
+        if (p == null) {
+            return;
+        }
+
+        p.setConectado(false);
+        p.setPronto(false);
+        GameState estado = estadoAtual.get();
+
+        if (estado == GameState.LOBBY) {
+            jogadores.remove(idJogador);
+            listeners.forEach(lis -> lis.onAtualizacaoLobby(p.getNome() + " saiu da sala."));
+            verificarInicioPartida();
+        } else if (estado != GameState.FIM_JOGO) {
+            listeners.forEach(lis -> lis.onAtualizacaoLobby(p.getNome() + " saiu da partida."));
+            long conectados = jogadores.values().stream().filter(Player::isConectado).count();
+
+            if (conectados < MINIMO_JOGADORES) {
+                cancelarTarefasPendentes();
+                finalizarPartida();
+            } else if (estado == GameState.VALIDACAO) {
+                verificarBarreiraVotacao();
             }
         }
     }
@@ -136,16 +156,24 @@ public class Room {
      */
     public synchronized void marcarJogadorPronto(String idJogador){
         Player p = jogadores.get(idJogador);
-        if (p == null || estadoAtual.get() != GameState.LOBBY){
+        if (p == null || estadoAtual.get() != GameState.LOBBY) {
             return;
         }
 
         p.setPronto(true);
+        listeners.forEach(lis -> lis.onAtualizacaoLobby(p.getNome() + " está pronto!"));
+        verificarInicioPartida();
+    }
 
-        long jogadoresProntos = jogadores.values().stream().filter(Player::isPronto).count();
-        if (jogadores.size() >= MINIMO_JOGADORES && jogadoresProntos == jogadores.size()){
-            iniciarNovaRodada();
+    public synchronized boolean desmarcarJogadorPronto(String idJogador) {
+        Player p = jogadores.get(idJogador);
+        if (p == null || estadoAtual.get() != GameState.LOBBY) {
+            return false;
         }
+
+        p.setPronto(false);
+        listeners.forEach(lis -> lis.onAtualizacaoLobby(p.getNome() + " desmarcou pronto."));
+        return true;
     }
 
     /**
@@ -261,19 +289,7 @@ public class Room {
         }
 
         jogadoresQueVotaram.add(idJogador);
-
-        int totalJogadoresNaSala = jogadores.size();
-
-        if (jogadoresQueVotaram.size() >= totalJogadoresNaSala) {
-            System.out.println("[BARREIRA] Todos os jogadores conectados confirmaram os votos.");
-
-            if (tarefaTimeoutValidacao != null) {
-                tarefaTimeoutValidacao.cancel(false);
-            }
-
-            finalizarValidacaoECalcularPontos();
-        }
-
+        verificarBarreiraVotacao();
         return true;
     }
 
@@ -282,22 +298,23 @@ public class Room {
      * e atualiza o placar geral da partida.
      */
     public synchronized void finalizarValidacaoECalcularPontos(){
-        if (!estadoAtual.compareAndSet(GameState.VALIDACAO, GameState.FIM_RODADA)){
+        if (!estadoAtual.compareAndSet(GameState.VALIDACAO, GameState.FIM_RODADA)) {
             return;
         }
 
         System.out.println("[APURAÇÃO] Calculando pontuações da rodada...");
-        Set<String> jogadoresAtivos = jogadores.keySet();
+        Set<String> jogadoresAtivos = jogadores.values().stream()
+                .filter(Player::isConectado)
+                .map(Player::getId)
+                .collect(java.util.stream.Collectors.toSet());
 
-        // Executa o cálculo determinístico através do ScoreCalculator
         Map<String, Map<String, Integer>> pontosDetalhe = ScoreCalculator.calcularPontosRodada(rodadaAtual, jogadoresAtivos);
         Map<String, Integer> totalRodada = ScoreCalculator.somarTotalRodada(pontosDetalhe);
 
-        // Aplica os pontos na pontuação acumulada atômica de cada jogador
         Map<String, Integer> placarGeral = new HashMap<>();
-        for (Map.Entry<String, Integer> entry : totalRodada.entrySet()){
+        for (Map.Entry<String, Integer> entry : totalRodada.entrySet()) {
             Player p = jogadores.get(entry.getKey());
-            if (p != null){
+            if (p != null) {
                 p.adicionarPontos(entry.getValue());
                 placarGeral.put(entry.getKey(), p.getPontuacaoTotal());
             }
@@ -305,10 +322,10 @@ public class Room {
 
         listeners.forEach(lis -> lis.onFimRodada(rodadaAtual, totalRodada, placarGeral));
 
-        scheduler.schedule(() -> {
-            if (contadorRodadas < totalRodadas){
+        tarefaProximaRodada = scheduler.schedule(() -> {
+            if (contadorRodadas < totalRodadas) {
                 iniciarNovaRodada();
-            }else {
+            } else {
                 finalizarPartida();
             }
         }, 7, TimeUnit.SECONDS);
@@ -395,6 +412,49 @@ public class Room {
         }
 
         return true;
+    }
+
+    private void verificarInicioPartida() {
+        if (estadoAtual.get() != GameState.LOBBY) {
+            return;
+        }
+        long jogadoresProntos = jogadores.values().stream()
+                .filter(p -> p.isConectado() && p.isPronto())
+                .count();
+        long jogadoresConectados = jogadores.values().stream()
+                .filter(Player::isConectado)
+                .count();
+
+        if (jogadoresConectados >= MINIMO_JOGADORES && jogadoresProntos == jogadoresConectados) {
+            iniciarNovaRodada();
+        }
+    }
+
+    private void cancelarTarefasPendentes() {
+        if (tarefaTimeoutRodada != null) tarefaTimeoutRodada.cancel(false);
+        if (tarefaTimeoutValidacao != null) tarefaTimeoutValidacao.cancel(false);
+        if (tarefaProximaRodada != null) tarefaProximaRodada.cancel(false);
+    }
+
+    private void verificarBarreiraVotacao() {
+        long totalConectados = jogadores.values().stream()
+                .filter(Player::isConectado)
+                .count();
+
+        long votosConectados = jogadoresQueVotaram.stream()
+                .map(jogadores::get)
+                .filter(p -> p != null && p.isConectado())
+                .count();
+
+        if (votosConectados >= totalConectados) {
+            System.out.println("[BARREIRA] Todos os jogadores conectados confirmaram os votos.");
+
+            if (tarefaTimeoutValidacao != null) {
+                tarefaTimeoutValidacao.cancel(false);
+            }
+
+            finalizarValidacaoECalcularPontos();
+        }
     }
 
     public int getTotalRodadas() {
